@@ -38,8 +38,14 @@ jb_escalate_pid(pid_t pid) {
   memset(caps, 0xff, sizeof(caps));
   if(kernel_set_ucred_caps(pid, caps) != 0) rc = -1;
 
-  /* cr_sceAttr[0] = 0x80 — single byte high-attr flag. */
-  if(kernel_set_ucred_attrs(pid, 0x80) != 0) rc = -1;
+  /* Same bytes as kernel_set_ucred_attrs(pid, 0x80) wrote before SDK v0.41,
+     when the attributes were a uint64_t at offset 0x83 instead of an array
+     at offset 0x80. */
+  uint8_t attrs[32];
+  if(kernel_get_ucred_attrs(pid, attrs) != 0) return -1;
+  attrs[3] = 0x80;
+  memset(&attrs[4], 0, 7);
+  if(kernel_set_ucred_attrs(pid, attrs) != 0) rc = -1;
 
   return rc;
 }
