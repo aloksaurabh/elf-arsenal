@@ -630,6 +630,39 @@ elfldr_rfork_entry(void* ctx) {
 }
 
 
+/* Run a stopped process until addr, then restore the original instruction. */
+static int
+elfldr_break_at(pid_t pid, intptr_t addr) {
+  uint8_t int3instr = 0xcc;
+  uint8_t orginstr;
+
+  if(kernel_mprotect(pid, addr, PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC) ||
+     pt_copyout(pid, addr, &orginstr, sizeof(orginstr)) ||
+     pt_copyin(pid, &int3instr, addr, sizeof(int3instr)) ||
+     pt_continue(pid, SIGCONT) || waitpid(pid, 0, 0) == -1 ||
+     pt_copyin(pid, &orginstr, addr, sizeof(orginstr))) {
+    return -1;
+  }
+  return 0;
+}
+
+
+/* 14.xx breaks when syscall 599 is injected; let libkernel make the call and
+   stop just after it (same offsets as ps5-payload-dev/elfldr). */
+static int
+elfldr_relocate(pid_t pid) {
+  intptr_t entry;
+
+  if(kernel_get_fw_version() < 0x14000000) {
+    return pt_syscall(pid, 599) ? -1 : 0;
+  }
+  if(!(entry=kernel_dynlib_entry_addr(pid, 1))) {
+    return -1;
+  }
+  return elfldr_break_at(pid, entry + 15);
+}
+
+
 pid_t
 elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
              char** envp) {
@@ -680,7 +713,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
 
   elfldr_raise_privileges(pid);
 
-  if(pt_syscall(pid, 599)) {
+  if(elfldr_relocate(pid)) {
     puts("sys_dynlib_process_needed_and_relocate failed");
     pt_detach(pid, SIGKILL);
     return -1;
@@ -695,7 +728,8 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
     pt_detach(pid, SIGKILL);
     return -1;
   }
-  brkpoint += 58;// offset to invocation of main()
+  // offset to invocation of main()
+  brkpoint += kernel_get_fw_version() < 0x14000000 ? 58 : 63;
 
   if(kernel_mprotect(pid, brkpoint, PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC)) {
     puts("kernel_mprotect failed");
